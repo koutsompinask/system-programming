@@ -1,0 +1,3 @@
+#define MAXCHARS 1000
+#define MAXWORD 100
+#define PERMS 0666

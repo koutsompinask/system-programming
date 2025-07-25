@@ -1,0 +1,1 @@
+void parcer(char *buffer,int *output,int *input, int *append, int *background, int *firstSpecialCharacter,int *i,char **words);

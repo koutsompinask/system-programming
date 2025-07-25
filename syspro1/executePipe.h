@@ -1,0 +1,1 @@
+int executePipe(char *command1,char *command2);
