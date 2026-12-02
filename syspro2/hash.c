@@ -8,6 +8,10 @@
 void hashInit(hashTable *ht,int buckets){
     ht->count=buckets;
     ht->table=malloc(sizeof(hashItem*)*buckets);
+    if (ht->table==NULL){
+        perror("hashInit: malloc");
+        exit(EXIT_FAILURE);
+    }
     for (int i=0;i<buckets;i++){
         ht->table[i]=NULL;
     }
@@ -28,16 +32,22 @@ int hashFunc(hashItem *x,int buckets){
     return hash % buckets;
 }
 
-//add name if it doesnt exist, else return -1
+//add name if it doesnt exist (returns 0), return -1 if it already exists, -2 if out of memory
 int hashAddIfNew(char *name,char *surname,hashTable *ht){
     hashItem *x=malloc(sizeof(hashItem));
+    if (x==NULL) return -2;
     x->name=malloc(strlen(name)+1);
     x->surname=malloc(strlen(surname)+1);
+    if (x->name==NULL || x->surname==NULL){
+        free(x->name);
+        free(x->surname);
+        free(x);
+        return -2;
+    }
     strcpy(x->name,name);
     strcpy(x->surname,surname);
     int v=hashFunc(x,ht->count);
     hashItem *temp=ht->table[v];
-    hashItem **ptr=&(ht->table[v]);
     while(temp!=NULL){
         if (strcmp(temp->name,x->name)==0 && strcmp(temp->surname,x->surname)==0){
             free(x->name);

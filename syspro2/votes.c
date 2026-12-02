@@ -8,6 +8,10 @@
 void voteInit(hashVotes *ht,int buckets){
     ht->count=buckets;
     ht->table=malloc(sizeof(partyVotes*)*buckets);
+    if (ht->table==NULL){
+        perror("voteInit: malloc");
+        exit(EXIT_FAILURE);
+    }
     for (int i=0;i<buckets;i++){
         ht->table[i]=NULL;
     }
@@ -26,7 +30,6 @@ int hashFunction(char *str,int buckets){
 int voteAddOrCount(char *name,hashVotes *ht){
     int v=hashFunction(name,ht->count);
     partyVotes *temp=ht->table[v];
-    partyVotes **ptr=&(ht->table[v]);
     while(temp!=NULL){
         if (strcmp(temp->name,name)==0){
             //foundparty
@@ -37,7 +40,12 @@ int voteAddOrCount(char *name,hashVotes *ht){
     }
     //else got out without finding it
     partyVotes *x=malloc(sizeof(partyVotes));
+    if (x==NULL) return -1;
     x->name=malloc(strlen(name)+1);
+    if (x->name==NULL){
+        free(x);
+        return -1;
+    }
     strcpy(x->name,name);
     x->votes=1;
     x->next=ht->table[v];

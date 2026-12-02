@@ -5,7 +5,12 @@
 //cyclic buffer 
 
 void bfInit(myBuffer *d,int size){ //initialize
+    if (size<1) size=1;
     d->buf=malloc(size*sizeof(int));
+    if (d->buf==NULL){
+        perror("bfInit: malloc");
+        exit(EXIT_FAILURE);
+    }
     d->start=0;
     d->finish=0;
     d->count=0;
@@ -40,6 +45,7 @@ int bfGet(myBuffer *d){ //get first element
 
 void bfDestroy(myBuffer *d){ //memory management
     free(d->buf);
+    d->buf=NULL;
 }
 
 int bfEmpty(myBuffer *d){
