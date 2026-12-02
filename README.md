@@ -32,7 +32,6 @@ make clean
 
 ## Known limitations
 
-- Nothing here was verified by compiling or running in the latest round of fixes; the changes were made by careful reading only.
 - `syspro1`: the makefile's header list names files that do not exist (`parser.h`, `alias.c`), so editing headers does not trigger rebuilds, and `make clean` fails if some files are already missing.
 - `syspro1`: builtins (`cd`, `history`, `exit`, aliases) only work as the first word of a line, not after `;` or in a pipe. Quoting and escaping are not supported, and an alias is only expanded when it is the first word of the line.
 - `syspro1`: `$VAR` expansion for an unset variable yields a newline argument, and `Ctrl-Z` handling forks a short-lived helper process, as originally designed.
