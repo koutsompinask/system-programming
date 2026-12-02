@@ -5,11 +5,17 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include "defs.h"
 
 void addspaces(char *buffer,char **newBuf);
 
 void parcer(char *buffer,int *output,int *input, int *append, int *background, int *firstSpecialCharacter,int *i,char **words){
-    char *newBuf=malloc(strlen(buffer)+10);
+    //addspaces can add up to two spaces around each redirect character
+    char *newBuf=malloc(3*strlen(buffer)+2);
+    if (newBuf==NULL){
+        perror("error in malloc");
+        return;
+    }
     addspaces(buffer,&newBuf);
     char *rest=newBuf;
     char *word= strtok_r(rest," ;\t\n",&rest);
@@ -38,7 +44,15 @@ void parcer(char *buffer,int *output,int *input, int *append, int *background, i
             word=strtok_r(rest," ;\t\n",&rest);
             continue;
         }
+        if (*i>=MAXWORD-1){
+            fprintf(stderr,"too many words in command, ignoring the rest\n");
+            break;
+        }
         words[*i]=malloc(strlen(word)+1);
+        if (words[*i]==NULL){
+            perror("error in malloc");
+            break;
+        }
         strcpy(words[*i],word);
         (*i)++;
         word = strtok_r(rest," ;\t\n",&rest);

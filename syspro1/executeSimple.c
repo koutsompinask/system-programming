@@ -8,6 +8,7 @@
 #include <sys/types.h>
 #include <dirent.h>
 #include <signal.h>
+#include <errno.h>
 #include <fnmatch.h>
 #include "parcer.h"
 #include "defs.h"
@@ -40,6 +41,7 @@ int executeSimple(char *command){
     int firstSpecialCharacter=-1; //find last argument
     char *token;
     token=strtok_r(command,";",&command);
+    if (token==NULL) return 0;
     parcer(token,&output,&input,&append,&background,&firstSpecialCharacter,&i,words);
     fflush(stdout);
     if (i==0) return 0;
@@ -60,21 +62,24 @@ int executeSimple(char *command){
         return 4;
     }
     //check for input redirect
-    if (input>0 && input<MAXWORD){
+    if (input>0 && input<i){
         fdInput=open(words[input],O_CREAT|O_RDONLY,PERMS);
         if (fdInput<0){
             perror("error in opening file");
+            for (int j=0;j<i;j++) free(words[j]);
             return -1;
         }
     }
     //check for output redirect
-    if (output>0 && output<MAXWORD){
+    if (output>0 && output<i){
         int flag=O_CREAT|O_WRONLY;
         if (append) flag=flag|O_APPEND; //add append flag 
         else flag=flag|O_TRUNC; // else truncade file before rewriting
         fdOutput=open(words[output],flag,PERMS);
         if (fdOutput<0){
             perror("error in opening file");
+            if (fdInput!=STDIN_FILENO) close(fdInput);
+            for (int j=0;j<i;j++) free(words[j]);
             return -1;
         }
     }
@@ -83,6 +88,13 @@ int executeSimple(char *command){
     //printf("fsc is %d\n",firstSpecialCharacter);
     int spec=0,counter=firstSpecialCharacter+1,extra,k=0;
     char **args=malloc(sizeof(char*)*counter);
+    if (args==NULL){
+        perror("error in malloc");
+        if (fdInput!=STDIN_FILENO) close(fdInput);
+        if (fdOutput!=STDOUT_FILENO) close(fdOutput);
+        for (int j=0;j<i;j++) free(words[j]);
+        return -1;
+    }
     char **matches;
     for (int j=0;j<firstSpecialCharacter;j++){
         //check for env vars '$'
@@ -90,6 +102,7 @@ int executeSimple(char *command){
             char* temp=getenv((words[j])+1);
             if (temp==NULL) temp="\n";
             args[k]=malloc(strlen(temp)+1);
+            if (args[k]==NULL){ perror("error in malloc"); exit(1); }
             strcpy(args[k],temp);
             k++;
         }
@@ -102,6 +115,7 @@ int executeSimple(char *command){
             //returns #extra words at matches
             counter+=extra-1;
             args=realloc(args,sizeof(char*)*counter);
+            if (args==NULL){ perror("error in realloc"); exit(1); }
             for (int l=0;l<extra;l++){
                 args[k]=matches[l];
                 k++;
@@ -111,6 +125,7 @@ int executeSimple(char *command){
         }
         else{
             args[k]=malloc(strlen(words[j])+1);
+            if (args[k]==NULL){ perror("error in malloc"); exit(1); }
             strcpy(args[k],words[j]);
             k++;
         }
@@ -122,6 +137,11 @@ int executeSimple(char *command){
     {
     case -1:
         perror("error in fork");
+        if (fdInput!=STDIN_FILENO) close(fdInput);
+        if (fdOutput!=STDOUT_FILENO) close(fdOutput);
+        for (int j=0;j<i;j++) free(words[j]);
+        for (int j=0;j<counter-1;j++) free(args[j]);
+        free(args);
         return -1;
     case 0: ;
         static struct sigaction act;
@@ -129,7 +149,7 @@ int executeSimple(char *command){
         sigfillset(&(act.sa_mask));
         sigaction(SIGINT, &act ,NULL);
         execute(words[0],fdInput,fdOutput,args);
-        exit(0);
+        exit(1);
     default: ;
         int retPid;
         if (!background){//wait only if process is not in background
@@ -138,8 +158,12 @@ int executeSimple(char *command){
             sigfillset(&(act.sa_mask));
             sigaction(SIGTSTP, &act ,NULL);
             retPid = wait(&status);
-            if (retPid<0 && signalCalled==0) perror("error in wait 1\n");
             while(retPid!=pid && signalCalled==0) {
+                //stop if there is nothing left to wait for (avoids spinning on ECHILD)
+                if (retPid<0 && errno!=EINTR){
+                    perror("error in wait");
+                    break;
+                }
                 //collected wrong child (procces that was waiting in the background)
                 retPid=wait(&status);
             }
@@ -186,24 +210,29 @@ int special(char *dir,char *pattern,char ***m){
     int count = 0;
     DIR * d=opendir(dir);
     struct dirent *di;
-    while((di=readdir(d))!=NULL){
+    while(d!=NULL && (di=readdir(d))!=NULL){
         if (fnmatch(pattern,di->d_name,0)==0){
             if (count==0) {
                 matches=malloc(sizeof(char*));
+                if (matches==NULL){ perror("error in malloc"); exit(1); }
             }//printf("matched %s\n",di->d_name);
             else {
                 matches=realloc(matches,sizeof(char*)*(count+1));
+                if (matches==NULL){ perror("error in realloc"); exit(1); }
             }
             matches[count]=malloc(strlen(di->d_name)+1);
+            if (matches[count]==NULL){ perror("error in malloc"); exit(1); }
             strcpy(matches[count],di->d_name);
             count++;
         }
     }
-    closedir(d);
+    if (d!=NULL) closedir(d);
     //if no match
     if (count==0){
-        matches=matches=malloc(sizeof(char*));
+        matches=malloc(sizeof(char*));
+        if (matches==NULL){ perror("error in malloc"); exit(1); }
         matches[0]=malloc(strlen(pattern)+1);
+        if (matches[0]==NULL){ perror("error in malloc"); exit(1); }
         strcpy(matches[0],pattern);
         count++;
     }
