@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <string.h>
 #include <fcntl.h>
+#include <errno.h>
 #include "buffer.h"
 #include "hash.h"
 #include "votes.h"
@@ -19,7 +20,7 @@ pthread_mutex_t mtxHash = PTHREAD_MUTEX_INITIALIZER; //mutex for hash table of n
 pthread_mutex_t mtxVotes = PTHREAD_MUTEX_INITIALIZER; //mutex for hash table of Votes (store parties and their votes)
 pthread_mutex_t mtxLog = PTHREAD_MUTEX_INITIALIZER; //mutex for writing to file (pol-log)
 pthread_cond_t readc,writec; //condition vars for reading (threads) and writing  (main-thread)
-int stop=0; //flag that becomes 1 when sigint is given
+volatile sig_atomic_t stop=0; //flag that becomes 1 when sigint is given
 FILE *pLog,*pStats;
 void *thread_child(void *data);
 void child_server(int newsock);
@@ -36,7 +37,8 @@ void ctrlc_handler(int sig){
 }
 
 int isNumeric(char *x){
-    for (int i=0;i<strlen(x);i++) 
+    if (x[0]=='\0') return 0;//empty string is not a number
+    for (int i=0;x[i]!='\0';i++) 
         if (!(x[i]>='0' && x[i]<='9')) return 0;//false
     //else 
     return 1; 
@@ -46,14 +48,16 @@ myBuffer *buf;
 hashTable *ht;
 hashVotes *voteTable;
 
-void main(int argc, char *argv[]) {
+int main(int argc, char *argv[]) {
 
     //set signal handler
     struct sigaction act;
+    memset(&act,0,sizeof(act));
     act.sa_handler=ctrlc_handler;
     sigemptyset(&act.sa_mask);
     act.sa_flags=0;
     sigaction(SIGINT,&act,NULL);
+    signal(SIGPIPE,SIG_IGN);//a client that disconnects early must not kill the server
 
     int port, sock, newsock;
     struct sockaddr_in server;
@@ -80,23 +84,44 @@ void main(int argc, char *argv[]) {
         printf("buffer size must be numeric, %s given\n",argv[3]);
         exit(-1);
     }
+    //at most 9 digits so atoi can not overflow
+    if (strlen(argv[1])>9 || strlen(argv[2])>9 || strlen(argv[3])>9){
+        printf("arguments are too large\n");
+        exit(-1);
+    }
     port = atoi(argv[1]);
     int numOfThreads=atoi(argv[2]);
+    int bufferSize=atoi(argv[3]);
+    if (port<1 || port>65535){
+        printf("port must be between 1 and 65535, %s given\n",argv[1]);
+        exit(-1);
+    }
+    if (numOfThreads<1){
+        printf("numOfThreads must be at least 1, %s given\n",argv[2]);
+        exit(-1);
+    }
+    if (bufferSize<1){
+        printf("buffer size must be at least 1, %s given\n",argv[3]);
+        exit(-1);
+    }
     pthread_t *threads=malloc(sizeof(pthread_t)*numOfThreads);
+    if (threads==NULL) perror_exit("malloc");
+    memset(&server,0,sizeof(server));
 
     struct sockaddr *serverptr=(struct sockaddr *)&server;
 
     buf=malloc(sizeof(myBuffer));
     ht=malloc(sizeof(hashTable));
     voteTable=malloc(sizeof(hashVotes));
+    if (buf==NULL || ht==NULL || voteTable==NULL) perror_exit("malloc");
 
-    bfInit(buf,atoi(argv[3]));
+    bfInit(buf,bufferSize);
     hashInit(ht,100);
     voteInit(voteTable,10);
     //create files
-    if ((pLog=fopen(argv[4],"w"))<0)
+    if ((pLog=fopen(argv[4],"w"))==NULL)
         perror_exit("fopen");
-    if ((pStats=fopen(argv[5],"w"))<0)
+    if ((pStats=fopen(argv[5],"w"))==NULL)
         perror_exit("fopen");
 
     /* Create socket */
@@ -113,9 +138,19 @@ void main(int argc, char *argv[]) {
     printf("Listening for connections to port %d\n", port);
 
     //create threads
+    int created=0;
     for (int i =0 ; i<numOfThreads ; i++){
-        pthread_create(&(threads[i]),NULL,thread_child,NULL);
+        if (pthread_create(&(threads[i]),NULL,thread_child,NULL)!=0){
+            fprintf(stderr,"could not create worker thread %d\n",i);
+            break;
+        }
+        created++;
     }
+    if (created==0){
+        fprintf(stderr,"no worker threads available, exiting\n");
+        exit(EXIT_FAILURE);
+    }
+    numOfThreads=created;
 
     while (!stop) {
         /* accept connection */
@@ -144,6 +179,8 @@ void main(int argc, char *argv[]) {
     for (int i=0;i<numOfThreads;i++){
         pthread_join(threads[i],NULL);
     }
+    //close connections that were accepted but never served
+    while (!bfEmpty(buf)) close(bfGet(buf));
     //destroy mutexes
     pthread_mutex_destroy(&mtxBuff);
     pthread_mutex_destroy(&mtxHash);
@@ -164,17 +201,19 @@ void main(int argc, char *argv[]) {
     free(threads);
     pthread_cond_destroy(&readc);
     pthread_cond_destroy(&writec);
-    exit(0);
+    close(sock);
+    return 0;
 }
 
 //main thread function
 void *thread_child(void *data){
     //block signal so that signal handler executes only from main thread
-    __sigset_t set;
+    sigset_t set;
     sigemptyset(&set);
     sigaddset(&set,SIGINT);
-    if(pthread_sigmask(SIG_BLOCK,&set,NULL)<0){
-        perror_exit("sigmask");
+    if(pthread_sigmask(SIG_BLOCK,&set,NULL)!=0){
+        fprintf(stderr,"sigmask failed\n");
+        return (void *) 0;
     }
 
     while(!stop){
@@ -199,66 +238,108 @@ void *thread_child(void *data){
 }
 
 
+//write the whole string to the socket, returns -1 on error
+static int sendStr(int sock,const char *s){
+    size_t len=strlen(s);
+    while (len>0){
+        ssize_t w=write(sock,s,len);
+        if (w<0){
+            if (errno==EINTR) continue;
+            perror("write");
+            return -1;
+        }
+        s+=w;
+        len-=w;
+    }
+    return 0;
+}
+
+//read one message (at most size-1 bytes), returns bytes read, 0 if peer closed, -1 on error
+static int readMsg(int sock,char *b,size_t size){
+    ssize_t n;
+    do {
+        n=read(sock,b,size-1);
+    } while (n<0 && errno==EINTR);
+    if (n<0){
+        perror("read");
+        return -1;
+    }
+    b[n]='\0';
+    return (int)n;
+}
+
+//truncate s at the first illegal character (letters, plus digits and '_' if allowDigits)
+static void sanitise(char *s,int allowDigits){
+    int i=0;
+    while (s[i]!='\0'){
+        char c=s[i];
+        int ok=(c>='a' && c<='z') || (c>='A' && c<='Z');
+        if (allowDigits && ((c>='0' && c<='9') || c=='_')) ok=1;
+        if (!ok) break;
+        i++;
+    }
+    s[i]='\0';
+}
+
 //function called from thread
 void child_server(int newsock) { //argument is socket for this specific client
-    char buf[256]="",input[256]="";
+    char input[256]="",input2[256]="",reply[320];
+    char *name,*surname,*vote,*rest;
+    int r;
 
-    strcpy(buf,"SEND NAME PLEASE\n");
-    if (write(newsock, buf , strlen(buf)) < 0) perror_exit("write"); //send first message
+    if (sendStr(newsock,"SEND NAME PLEASE\n")<0) goto done; //send first message
 
-    int n;
-    if ((n=read(newsock, input, 256))<0) perror_exit("read"); //read response message (name surname)
-    input[n]='\0';
+    if (readMsg(newsock,input,sizeof(input))<=0) goto done; //read response message (name surname)
 
-    char *name,*surname;//create strings
-    char *rest=input;
+    rest=input;
     name=strtok_r(rest," \n",&rest);
-    int i;
+    surname=(name!=NULL)? strtok_r(rest," \n",&rest) : NULL;
+    if (name==NULL || surname==NULL){
+        sendStr(newsock,"INVALID NAME\n");
+        goto done;
+    }
     //checking for illegal chars that might break the save mechanism
-    for(i=0; ((name[i]>='a' && name[i]<='z') || (name[i]>='A' && name[i]<='Z')) && i<strlen(name) ; i++ );
-    name[i]='\0';
-
-    surname=strtok_r(rest," \n",&rest);
-    for(i=0; ((surname[i]>='a' && surname[i]<='z') || (surname[i]>='A' && surname[i]<='Z')) && i<strlen(surname) ; i++ );
-    surname[i]='\0';
+    sanitise(name,0);
+    sanitise(surname,0);
+    if (name[0]=='\0' || surname[0]=='\0'){
+        sendStr(newsock,"INVALID NAME\n");
+        goto done;
+    }
 
     //save name to hash table but check if it exists first (with use of mutex)
     pthread_mutex_lock(&mtxHash);
-    if (hashAddIfNew(name,surname,ht)!=0){ //if it already exists
-        pthread_mutex_unlock(&mtxHash);
-        strcpy(buf,"ALREADY VOTED\n");
-        if (write(newsock, buf , strlen(buf)) < 0) //send message and close connection
-        	perror_exit("write");
-        printf("Closing connection.\n");
-        close(newsock);	  /* Close socket */
-        return;
+    r=hashAddIfNew(name,surname,ht);
+    pthread_mutex_unlock(&mtxHash);
+    if (r==-1){ //if it already exists
+        sendStr(newsock,"ALREADY VOTED\n"); //send message and close connection
+        goto done;
+    }
+    if (r!=0){
+        sendStr(newsock,"SERVER ERROR\n");
+        goto done;
     }
     //else succesfull
-    pthread_mutex_unlock(&mtxHash);
-    
-    strcpy(buf,"SEND VOTE PLEASE\n"); 
-    if (write(newsock, buf , strlen(buf)) < 0) perror_exit("write");//send message
 
-    char input2[256]="";
-    if ((n=read(newsock, input2, 256))<0) perror_exit("read"); //read vote
-        
-    input2[n]='\0';
+    if (sendStr(newsock,"SEND VOTE PLEASE\n")<0) goto done;//send message
 
-    char *vote;
+    if (readMsg(newsock,input2,sizeof(input2))<=0) goto done; //read vote
+
     rest=input2;
     vote=strtok_r(rest," \n",&rest);
-    for(i=0; ((vote[i]>='a' && vote[i]<='z') || (vote[i]>='A' && vote[i]<='Z') || (vote[i]>'0' && vote[i]<'9') || vote[i]=='_') && i<strlen(vote) ; i++ );
-    vote[i]='\0';
+    if (vote!=NULL) sanitise(vote,1);
+    if (vote==NULL || vote[0]=='\0'){
+        sendStr(newsock,"INVALID VOTE\n");
+        goto done;
+    }
 
     //save vote
     pthread_mutex_lock(&mtxVotes);
-    voteAddOrCount(vote,voteTable);
+    r=voteAddOrCount(vote,voteTable);
     pthread_mutex_unlock(&mtxVotes);
-
-    strcpy(buf,"VOTE for Party ");
-    strncat(buf,vote,strlen(vote));
-    strncat(buf," RECORDED\n",11);
-    if (write(newsock, buf , strlen(buf)) < 0) perror_exit("write"); //send final message
+    if (r!=0){
+        sendStr(newsock,"SERVER ERROR\n");
+        goto done;
+    }
 
     //write to pol-log file
     pthread_mutex_lock(&mtxLog);
@@ -266,6 +347,10 @@ void child_server(int newsock) { //argument is socket for this specific client
     fflush(pLog);
     pthread_mutex_unlock(&mtxLog);
 
+    snprintf(reply,sizeof(reply),"VOTE for Party %s RECORDED\n",vote);
+    sendStr(newsock,reply); //send final message
+
+done:
     printf("Closing connection.\n");
     close(newsock);	  /* Close socket */
 }
