@@ -11,7 +11,8 @@ void storeInHistory(char *buff,historyKeeper *hist){
             hist->start=0;
         }
     }
-    strcpy(hist->history[hist->finish],buff);
+    strncpy(hist->history[hist->finish],buff,MAXCHARS-1);
+    hist->history[hist->finish][MAXCHARS-1]='\0';
     if(hist->isEmpty) hist->isEmpty=0;
     hist->finish++;
     if(hist->finish==MAXHISTORY){

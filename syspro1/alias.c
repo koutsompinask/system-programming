@@ -2,19 +2,43 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "defs.h"
 #include "alias.h"
 
 void storeAlias(alias *A,char *key,char *val){
+    if (key==NULL || val==NULL) return;
+    if (strlen(val)>=MAXCHARS) {
+        fprintf(stderr,"alias value too long\n");
+        return;
+    }
+    char **table;
     if (A->count==0) {
-        A->alias=malloc(2*(sizeof(char*)));
+        table=malloc(2*(sizeof(char*)));
     }
     else {
-        A->alias=realloc(A->alias,2*(A->count+1)*(sizeof(char*)));
+        table=realloc(A->alias,2*(A->count+1)*(sizeof(char*)));
     }
-    A->alias[2*(A->count)]=malloc(strlen(key)+1);
-    strcpy(A->alias[2*(A->count)],key);
-    A->alias[2*(A->count)+1]=malloc(strlen(val)+1);
-    strcpy(A->alias[2*(A->count)+1],val);
+    if (table==NULL){
+        perror("error in alias allocation");
+        return;
+    }
+    A->alias=table;
+    char *k=malloc(strlen(key)+1);
+    char *v=malloc(strlen(val)+1);
+    if (k==NULL || v==NULL){
+        perror("error in alias allocation");
+        free(k);
+        free(v);
+        if (A->count==0){
+            free(A->alias);
+            A->alias=NULL;
+        }
+        return;
+    }
+    strcpy(k,key);
+    strcpy(v,val);
+    A->alias[2*(A->count)]=k;
+    A->alias[2*(A->count)+1]=v;
     A->count++;
 }
 
@@ -27,21 +51,28 @@ void deleteAlias(alias *A,char *key){
             free(A->alias[2*i+1]);
         }
         free(A->alias);
+        A->alias=NULL;
+        A->count=0;
         return;
     }
     for (i=0;i<A->count;i++){
-        if (strcmp(key,A->alias[2*i])==0){            
+        if (strcmp(key,A->alias[2*i])==0){
             A->count--;
-            //copy last in it's place (if its not last)
+            free(A->alias[2*i]);
+            free(A->alias[2*i+1]);
+            //move last in it's place (if its not last)
             if(i!=A->count){
-                A->alias[2*i]=realloc(A->alias[2*i],strlen(A->alias[2*(A->count)])+1);
-                strcpy(A->alias[2*i],A->alias[2*(A->count)]);
-                A->alias[2*i+1]=realloc(A->alias[2*i+1],strlen(A->alias[2*(A->count)+1])+1);
-                strcpy(A->alias[2*i+1],A->alias[2*(A->count)+1]);
+                A->alias[2*i]=A->alias[2*(A->count)];
+                A->alias[2*i+1]=A->alias[2*(A->count)+1];
             }
-            free(A->alias[2*(A->count)]);
-            free(A->alias[2*(A->count)+1]);
-            A->alias=realloc(A->alias,2*(A->count)*(sizeof(char*)));
+            if (A->count==0){
+                free(A->alias);
+                A->alias=NULL;
+            }
+            else {
+                char **table=realloc(A->alias,2*(A->count)*(sizeof(char*)));
+                if (table!=NULL) A->alias=table;
+            }
             break;
         }
     }
@@ -56,6 +87,7 @@ void printAlias(alias A){
 
 int getAlias(alias *A,char *key,char *ret){
     int i;
+    if (key==NULL) return 0;
     for (i=0;i<A->count;i++){
         if (strcmp(key,A->alias[2*i])==0){
             strcpy(ret,A->alias[2*i+1]);
